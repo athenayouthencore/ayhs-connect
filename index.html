@@ -107,14 +107,15 @@
 
   // Meta ties the code to the redirect address the Facebook SDK used for the popup,
   // so remember it (without the #fragment) and send it with the code.
-  var dialogRedirect = '';
+  var dialogRedirect = '', dialogRedirectFull = '', openedAt = 0;
   (function () {
     var nativeOpen = window.open;
     window.open = function (u) {
       try {
         var url = new URL(String(u), location.href);
         if (/facebook\.com$/.test(url.hostname) && url.searchParams.get('redirect_uri')) {
-          dialogRedirect = url.searchParams.get('redirect_uri').split('#')[0];
+          dialogRedirectFull = url.searchParams.get('redirect_uri');
+          dialogRedirect = dialogRedirectFull.split('#')[0];
         }
       } catch (e) {}
       return nativeOpen.apply(window, arguments);
@@ -133,13 +134,15 @@
     state.codeSent = false; state.session = null; state.finished = false;
     $('log').innerHTML = '';
     $('go').disabled = true;
+    openedAt = Date.now();
     step('Opening the Facebook window…');
     FB.login(function (res) {
       var code = res && res.authResponse && res.authResponse.code;
       if (!code) { step('Facebook window closed without connecting.', 'bad'); $('go').disabled = false; return; }
       // The code expires in about 30 seconds — send it to the gateway right away.
+      step('Facebook window returned after ' + Math.round((Date.now() - openedAt) / 1000) + ' s' + (dialogRedirect ? '' : ' (popup address not seen)') + '.');
       var s = step('Saving access…');
-      post({ action: 'es_code', code: code, redirect_uri: dialogRedirect || (location.origin + location.pathname) }).then(function (r) {
+      post({ action: 'es_code', code: code, redirect_full: dialogRedirectFull, redirect_uri: dialogRedirect, page_uri: location.origin + location.pathname }).then(function (r) {
         s.remove();
         if (!r.ok) { step(r.error || 'Could not save access', 'bad'); $('go').disabled = false; return; }
         step('Access saved.', 'ok');

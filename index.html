@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AYHS Connect</title>
+<style>
+  :root { --bg: #f3efe6; --panel: #fff; --ink: #1f2421; --muted: #7b7568; --line: #e6dfd0; --gold: #a8842c; --ok: #2e7d4f; --ok-soft: #e3f2e8; --bad: #b3261e; --bad-soft: #fbe9e7; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px 24px; width: 100%; max-width: 440px; }
+  .brand { font-size: 20px; font-weight: 650; }
+  .brand span { color: var(--gold); }
+  p { color: var(--muted); line-height: 1.5; font-size: 14px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 16px 0 6px; }
+  input { width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 18px; letter-spacing: 4px; text-align: center; outline: none; }
+  input:focus { border-color: var(--gold); }
+  button { width: 100%; margin-top: 16px; padding: 13px; border: 0; border-radius: 10px; background: #1877f2; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  ol { padding-left: 20px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  #log { margin-top: 16px; font-size: 13px; display: grid; gap: 6px; }
+  .s { border-radius: 8px; padding: 8px 10px; background: #f6f2ea; }
+  .s.ok { background: var(--ok-soft); color: var(--ok); }
+  .s.bad { background: var(--bad-soft); color: var(--bad); }
+  #err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="brand">AYHS <span>CONNECT</span></div>
+  <p>Connect the clinic's WhatsApp Business app number to the AYHS Gateway. The number keeps working on the phone.</p>
+  <ol>
+    <li>Keep the phone with the WhatsApp Business app next to you.</li>
+    <li>In the Facebook window choose <b>_athena_clinic</b>, then <b>Connect your existing WhatsApp Business app</b>.</li>
+    <li>Scan the QR code with the app. When asked about chat history, choose what you prefer.</li>
+  </ol>
+  <label for="pin">Gateway PIN</label>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12">
+  <button id="go">Connect WhatsApp Business app</button>
+  <div id="err"></div>
+  <div id="log"></div>
+</div>
+
+<script>
+  var APP_ID = '4937973456440085';
+  var CONFIG_ID = '1642018827084286';
+  var GRAPH_VERSION = 'v25.0';
+  var GATEWAY_URL = 'https://script.google.com/macros/s/AKfycbwP6smwUdLcmwCm5DLCnj0I4kFeKYubXELmo2tSO9JRWXxV3ap8scT30Z1fyq4MLLsq/exec';
+  var EXTRAS = { setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3', version: 'v4' };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { pin: '', codeSent: false, session: null, finished: false };
+
+  function step(text, cls) {
+    var d = document.createElement('div');
+    d.className = 's ' + (cls || '');
+    d.textContent = text;
+    $('log').appendChild(d);
+    return d;
+  }
+
+  // text/plain avoids a CORS preflight; Apps Script reads the raw body.
+  function post(body) {
+    body.pin = state.pin;
+    return fetch(GATEWAY_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); });
+  }
+
+  // Meta sends the chosen account + number through a window message.
+  window.addEventListener('message', function (ev) {
+    if (!/(^|\.)facebook\.com$/.test(new URL(ev.origin).hostname)) return;
+    var data;
+    try { data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; } catch (e) { return; }
+    if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') return;
+    if (data.event === 'CANCEL') {
+      step('Signup was closed before finishing' + (data.data && data.data.current_step ? ' (at ' + data.data.current_step + ')' : '') + '.', 'bad');
+      $('go').disabled = false;
+      return;
+    }
+    if (data.event === 'ERROR') {
+      step('Meta error: ' + ((data.data && data.data.error_message) || 'unknown'), 'bad');
+      $('go').disabled = false;
+      return;
+    }
+    if (/^FINISH/.test(data.event || '')) {
+      state.session = { event: data.event, waba_id: data.data && data.data.waba_id, phone_number_id: data.data && data.data.phone_number_id };
+      step('Meta confirmed the number (' + data.event + ').', 'ok');
+      maybeFinish();
+    }
+  });
+
+  function maybeFinish() {
+    if (state.finished || !state.codeSent || !state.session) return;
+    state.finished = true;
+    var s = step('Switching the gateway to this number…');
+    post({ action: 'es_finish', event: state.session.event, waba_id: state.session.waba_id, phone_number_id: state.session.phone_number_id })
+      .then(function (r) {
+        s.remove();
+        (r.steps || []).forEach(function (x) { step((x.ok ? '✓ ' : '✕ ') + x.step + (x.ok ? '' : ': ' + x.error), x.ok ? 'ok' : 'bad'); });
+        if (r.error) step(r.error, 'bad');
+        step(r.ok ? 'Done! Open the AYHS Gateway → Settings → Channel to see the number.' : 'Finished with some problems — send a screenshot of this page.', r.ok ? 'ok' : 'bad');
+        $('go').disabled = false;
+      })
+      .catch(function (e) { s.remove(); step('Could not reach the gateway: ' + e, 'bad'); $('go').disabled = false; });
+  }
+
+  window.fbAsyncInit = function () {
+    FB.init({ appId: APP_ID, autoLogAppEvents: true, xfbml: false, version: GRAPH_VERSION });
+  };
+
+  $('go').onclick = function () {
+    $('err').textContent = '';
+    state.pin = $('pin').value.trim();
+    if (!state.pin) { $('err').textContent = 'Enter the gateway PIN'; return; }
+    if (!window.FB) { $('err').textContent = 'Facebook is still loading — try again in a few seconds'; return; }
+    state.codeSent = false; state.session = null; state.finished = false;
+    $('log').innerHTML = '';
+    $('go').disabled = true;
+    step('Opening the Facebook window…');
+    FB.login(function (res) {
+      var code = res && res.authResponse && res.authResponse.code;
+      if (!code) { step('Facebook window closed without connecting.', 'bad'); $('go').disabled = false; return; }
+      // The code expires in about 30 seconds — send it to the gateway right away.
+      var s = step('Saving access…');
+      post({ action: 'es_code', code: code }).then(function (r) {
+        s.remove();
+        if (!r.ok) { step(r.error || 'Could not save access', 'bad'); $('go').disabled = false; return; }
+        step('Access saved.', 'ok');
+        state.codeSent = true;
+        if (!state.session) step('Waiting for Meta to confirm the number…');
+        maybeFinish();
+      }).catch(function (e) { s.remove(); step('Could not reach the gateway: ' + e, 'bad'); $('go').disabled = false; });
+    }, {
+      config_id: CONFIG_ID,
+      response_type: 'code',
+      override_default_response_type: true,
+      extras: EXTRAS
+    });
+  };
+</script>
+<script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>
+</body>
+</html>
